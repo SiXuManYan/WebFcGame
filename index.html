@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WebFcGame · FC 游戏网页模拟器</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #101014; color: #e8e8ea;
+    font-family: -apple-system, "PingFang SC", sans-serif; }
+  .wrap { display: flex; flex-direction: column; align-items: center;
+    min-height: 100vh; }
+  h1 { font-size: 17px; font-weight: 600; margin: 18px 0 10px; }
+  .games { display: flex; gap: 10px; margin: 0 0 12px; flex-wrap: wrap;
+    justify-content: center; }
+  .games a, .games button { color: #9a9aa2; text-decoration: none; font-size: 13px;
+    border: 1px solid #33333e; background: #1a1a22; border-radius: 7px;
+    padding: 6px 14px; cursor: pointer; font-family: inherit; }
+  .games a.on { color: #fff; border-color: #6b8afd; background: #223055; }
+  .games a:hover, .games button:hover { color: #dcdce2; border-color: #55556a; }
+  #filelist { max-width: 92vw; }
+  #filelist a { display: inline-block; }
+  .hint { font-size: 12px; color: #6a6a72; margin: -4px 0 12px; }
+  #game { width: min(92vw, 820px); aspect-ratio: 4 / 3; }
+  .keys { font-size: 13px; color: #9a9aa2; margin: 14px 0 24px; line-height: 1.9;
+    text-align: center; }
+  .keys b { color: #dcdce2; font-weight: 600; background: #1e1e26;
+    border: 1px solid #33333e; border-radius: 5px; padding: 1px 7px;
+    font-family: Menlo, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>WebFcGame · FC 游戏网页模拟器</h1>
+
+  <div class="games" id="builtin">
+    <a data-rom="rom-v2.nes" data-core="nes">天使之翼2 · 日文版 ✅推荐</a>
+    <a data-rom="rom.nes" data-core="nestopia">天使之翼2 · 汉化版 ⚠️文字乱码</a>
+  </div>
+
+  <div class="games">
+    <button id="pickFolder">📁 选择文件夹加载游戏</button>
+    <select id="coreSel" title="模拟器内核">
+      <option value="nes">内核：fceumm（兼容广）</option>
+      <option value="nestopia">内核：nestopia</option>
+    </select>
+  </div>
+  <div class="hint" id="hint">支持 .nes / .nez / .zip / .fds，本地文件不会上传到任何服务器</div>
+
+  <div class="games" id="filelist"></div>
+  <div id="game"></div>
+
+  <div class="keys">
+    <b>↑↓←→</b> 移动　<b>Z</b> = A（短传/铲球）　<b>X</b> = B（加速/施放必杀技）<br>
+    <b>Enter</b> = 开始　<b>Shift</b> = 选择　右下角菜单可改按键、存档、读档、全屏
+  </div>
+</div>
+
+<input type="file" id="folderInput" webkitdirectory multiple hidden>
+
+<script>
+  const ROM_EXT = /\.(nes|nez|fds|unf|unif|zip)$/i;
+  const coreSel = document.getElementById('coreSel');
+
+  // ============ 内置游戏 ============
+  document.querySelectorAll('#builtin a').forEach(a => {
+    a.addEventListener('click', e => {
+      e.preventDefault();
+      document.querySelectorAll('#builtin a').forEach(x => x.classList.remove('on'));
+      a.classList.add('on');
+      startEmu(a.dataset.rom, a.textContent.trim(), a.dataset.core || coreSel.value);
+    });
+  });
+
+  // ============ 选择文件夹 ============
+  document.getElementById('pickFolder').addEventListener('click', async () => {
+    if (window.showDirectoryPicker) {
+      try {
+        const dir = await window.showDirectoryPicker();
+        const found = [];
+        for await (const [name, handle] of dir.entries()) {
+          if (handle.kind === 'file' && ROM_EXT.test(name)) found.push({ name, handle });
+        }
+        renderFileList(found.map(f => ({ label: f.name, getFile: () => f.handle.getFile() })));
+        if (!found.length) alert('该文件夹里没有找到 .nes 等游戏文件');
+      } catch (err) { /* 用户取消选择 */ }
+    } else {
+      document.getElementById('folderInput').click();
+    }
+  });
+
+  // 旧浏览器降级：<input webkitdirectory>
+  document.getElementById('folderInput').addEventListener('change', e => {
+    const files = [...e.target.files].filter(f => ROM_EXT.test(f.name))
+      .map(f => ({ label: f.name, getFile: async () => f }));
+    renderFileList(files);
+  });
+
+  function renderFileList(items) {
+    const list = document.getElementById('filelist');
+    list.innerHTML = '';
+    document.getElementById('hint').textContent =
+      '点击游戏名开始（换游戏请刷新页面重新选）· 共找到 ' + items.length + ' 个游戏';
+    items.forEach(it => {
+      const a = document.createElement('a');
+      a.textContent = it.label;
+      a.href = '#';
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        list.querySelectorAll('a').forEach(x => x.style.borderColor = '');
+        a.style.borderColor = '#6b8afd';
+        it.getFile().then(file => {
+          startEmu(URL.createObjectURL(file), file.name.replace(/\.[^.]+$/, ''), coreSel.value);
+        });
+      });
+      list.appendChild(a);
+    });
+  }
+
+  // ============ 启动模拟器（懒加载 EmulatorJS）============
+  let started = false;
+  function startEmu(url, name, core) {
+    if (started) { if (confirm('已经在游戏中。要切换游戏将刷新页面（文件夹里的游戏需要重新选择）。')) location.reload(); return; }
+    started = true;
+    window.EJS_player = '#game';
+    window.EJS_core = core || coreSel.value;
+    window.EJS_gameUrl = url;
+    window.EJS_gameName = name;
+    window.EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
+    window.EJS_startOnLoaded = false;
+    const s = document.createElement('script');
+    s.src = window.EJS_pathtodata + 'loader.js';
+    document.body.appendChild(s);
+    document.getElementById('game').scrollIntoView({ behavior: 'smooth' });
+  }
+</script>
+</body>
+</html>
